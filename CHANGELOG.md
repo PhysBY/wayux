@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- An error with a less common status, such as 423, gets the standard title of that status, such as `Locked`. It used to get `Error`.
+
 ## 0.2.0-beta.2
 
 The fixes of 0.1.4 for `npm i wayux@next`. Please update if your middleware reads `c.path`. Most apps need no change. Look at your routes if you use `*`, or if a fixed route such as `/users/@me` stands next to `/users/:name`.
