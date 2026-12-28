@@ -31,12 +31,20 @@ export function bearer<R extends Maybe<object | boolean | null | undefined | voi
   }) as Middleware<any, any>
 }
 
-/** `{ user: undefined }` and `{ user: false }` are lookups that found nobody. */
+/** `{ user: undefined }`, `{ user: [] }` and `{ user: {} }` are lookups that found nobody. */
 function isRefused(found: unknown): boolean {
   if (!found) return true
   if (typeof found !== 'object' || found instanceof Response) return false
   const entries = Object.entries(found)
   const late = entries.find(([, value]) => isPromise(value))
   if (late) throw new TypeError(`"${late[0]}" is a promise, so bearer needs an await before it`)
-  return !entries.length || entries.some(([, value]) => !value)
+  return !entries.length || entries.some(([, value]) => isEmpty(value))
+}
+
+function isEmpty(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return !value
+  if (Array.isArray(value)) return !value.length
+  // An instance of a class may keep everything in private fields, so it is never empty.
+  const parent = Object.getPrototypeOf(value)
+  return (parent === null || parent === Object.prototype) && !Object.keys(value).length
 }
