@@ -2,7 +2,10 @@ import type { Context } from './context.ts'
 import type { ErrorMap, Fail } from './errors.ts'
 
 /** The parts of the context that are the same on every route. */
-export type BaseContext = Omit<Context, 'params' | 'query' | 'body' | 'fail' | `_${string}`>
+export type BaseContext = Omit<
+  Context,
+  'params' | 'query' | 'cookies' | 'body' | 'fail' | `_${string}`
+>
 export type FailFn<Code extends string> = {
   fail<C extends Code>(code: C, detail?: string): Fail<C>
 }

@@ -1,3 +1,4 @@
+import { readKind } from '../schema/file.ts'
 import {
   defineSchema,
   isOurs,
@@ -9,9 +10,10 @@ import {
 } from '../schema/schema.ts'
 import type { SchemaLike, Shape } from '../schema/standard.ts'
 import type { Context } from './context.ts'
+import { parseCookies } from './cookies.ts'
 import { Fail } from './errors.ts'
 
-type Place = 'params' | 'query' | 'body'
+type Place = 'params' | 'query' | 'cookies' | 'body'
 
 /** Turns bad input into a 422 that lists every problem. */
 export function check(schema: Schema, value: unknown, place: Place, coerce: boolean): unknown {
@@ -70,12 +72,17 @@ function badPath(key: string, message: string): Fail {
 
 export function queryReader(shape: Shape) {
   const schema = toSchema(shape)
+  const lists = findLists(schema.json, shape)
+  return (search: string) => check(schema, parseQuery(search, lists), 'query', true)
+}
+
+function findLists({ properties }: JsonSchema, shape: Shape): Lists {
   const lists = new Map<string, ListKind>()
-  for (const [key, json] of Object.entries(schema.json.properties as Record<string, JsonSchema>)) {
+  for (const [key, json] of Object.entries((properties ?? {}) as Record<string, JsonSchema>)) {
     const kind = isList(shape[key]) ? 'always' : listKind(json)
     if (kind === 'always' || kind === 'repeated') lists.set(key, kind)
   }
-  return (search: string) => check(schema, parseQuery(search, lists), 'query', true)
+  return lists
 }
 
 /** `always`: one value is a list too. `repeated`: only a repeated key is a list. */
@@ -138,12 +145,20 @@ function add(out: Pairs, key: string, value: unknown, lists: Lists) {
   else out[key] = kind === 'always' ? [value] : value
 }
 
+// --- cookies ----------------------------------------------------------------
+
+export function cookieReader(shape: Shape) {
+  const schema = toSchema(shape)
+  return (header: string | null) => check(schema, parseCookies(header), 'cookies', true)
+}
+
 // --- body -------------------------------------------------------------------
 
 export function bodyReader(like: SchemaLike, limit: number) {
   const schema = toSchema(like)
+  const lists = findLists(schema.json, like as Shape)
   return async (c: Context) => {
-    const { value, isForm } = await readBody(c, limit)
+    const { value, isForm } = await readBody(c, limit, lists)
     return check(schema, value, 'body', isForm)
   }
 }
@@ -151,7 +166,7 @@ export function bodyReader(like: SchemaLike, limit: number) {
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 const FORMS = ['application/x-www-form-urlencoded', 'multipart/form-data']
 
-async function readBody(c: Context, limit: number): Promise<{ value: unknown; isForm: boolean }> {
+async function readBody(c: Context, limit: number, lists: Lists) {
   const header = c.header('content-type') ?? ''
   const type = header.split(';', 1)[0]!.trim().toLowerCase()
   const isForm = FORMS.includes(type)
@@ -165,7 +180,9 @@ async function readBody(c: Context, limit: number): Promise<{ value: unknown; is
     throw new Fail('invalid_request', 415, detail)
   }
   try {
-    const value = isForm ? await parseForm(bytes, header) : JSON.parse(utf8.decode(bytes))
+    const value: unknown = isForm
+      ? await parseForm(bytes, header, lists)
+      : JSON.parse(utf8.decode(bytes))
     return { value, isForm }
   } catch {
     const detail = isForm ? 'The form could not be read' : 'The body is not valid JSON'
@@ -173,12 +190,23 @@ async function readBody(c: Context, limit: number): Promise<{ value: unknown; is
   }
 }
 
-async function parseForm(bytes: Uint8Array, contentType: string): Promise<Pairs> {
+async function parseForm(bytes: Uint8Array, contentType: string, known: Lists): Promise<Pairs> {
   const headers = { 'content-type': contentType }
   const form = await new Response(bytes as BodyInit, { headers }).formData()
-  const pairs = [...(form as unknown as Iterable<[string, unknown]>)]
-  const lists: Lists = new Map(pairs.map(([key]) => [key, 'repeated']))
+  const pairs = [...(form as unknown as Iterable<[string, string | File]>)]
+  const lists: Lists = new Map(pairs.map(([key]) => [key, known.get(key) ?? 'repeated']))
   const out: Pairs = Object.create(null)
-  for (const [key, value] of pairs) add(out, key, value, lists)
+  for (const [key, sent] of pairs) {
+    let value = sent
+    if (typeof value !== 'string') {
+      // Node 20.3 makes it the text "undefined".
+      const isUnnamed = !value.name || value.name === 'undefined'
+      // What a browser sends for a file input that was left empty.
+      if (isUnnamed && !value.size) continue
+      if (isUnnamed) value = new File([value], 'blob', { type: value.type })
+      await readKind(value)
+    }
+    add(out, key, value, lists)
+  }
   return out
 }

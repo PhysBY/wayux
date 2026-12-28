@@ -2,7 +2,7 @@
 
 import * as z from 'zod'
 import { createClient } from '../src/client/client.ts'
-import { createApp, group, middleware, route, t } from '../src/index.ts'
+import { bearer, createApp, group, middleware, redirect, route, t } from '../src/index.ts'
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
@@ -74,6 +74,128 @@ export async function status() {
   if (!b.error) same<Equal<typeof b.data, undefined>>()
   const c = await statuses['GET /raw']()
   if (!c.error) same<Equal<typeof c.data, unknown>>()
+}
+
+route.get(
+  '/me',
+  { cookies: { session: t.optional(t.string()), visits: t.optional(t.int(), 0) } },
+  (c) => {
+    same<Equal<typeof c.cookies, { visits: number; session?: string | undefined }>>()
+    c.cookie('session', 'a', { maxAge: 3600, sameSite: 'strict' })
+    c.cookie('session', null)
+    // @ts-expect-error a number is not text
+    c.cookie('visits', 1)
+    // @ts-expect-error not a SameSite value
+    c.cookie('session', 'a', { sameSite: 'Lax' })
+    // @ts-expect-error not declared
+    return c.cookies.other
+  },
+)
+const upload = route.post(
+  '/upload',
+  { bodyLimit: 2_000_000, body: { file: t.file({ max: 1_000_000, types: ['png', 'pdf'] }) } },
+  (c) => {
+    same<Equal<typeof c.body, { file: File }>>()
+    return { size: c.body.file.size }
+  },
+)
+export async function files() {
+  const api = createClient(createApp({ routes: [upload] }))
+  const { data } = await api['POST /upload']({ body: { file: new Blob(['x']) } })
+  if (data) same<Equal<typeof data, { size: number }>>()
+  // @ts-expect-error a string is not a file
+  await api['POST /upload']({ body: { file: 'x' } })
+}
+// @ts-expect-error not a type it can check
+export const drawing = () => t.file({ types: ['svg'] })
+route.get('/no-cookies', (c) => same<Equal<typeof c.cookies, undefined>>())
+// Helpers that make a middleware from any type have to compile.
+const provide = <T extends object>(value: T) => middleware(() => value)
+const named = <K extends string, V>(key: K, value: V) =>
+  middleware(() => ({ [key]: value }) as Record<K, V>)
+const login = <T extends object>(find: (token: string) => Promise<T | undefined>) =>
+  bearer(async (token) => ({ user: await find(token) }))
+route
+  .with(
+    provide({ db: 1 }),
+    named('tenant', 'a'),
+    login(async () => ({ id: 1 })),
+  )
+  .get('/helpers', (c) => {
+    same<Equal<typeof c.db, number>>()
+    same<Equal<typeof c.tenant, string>>()
+    same<Equal<typeof c.user, { id: number }>>()
+  })
+const loose = middleware(() => ({ user: {} }) as any)
+route.with(loose).get('/loose', (c) => c.user)
+
+// @ts-expect-error 200 does not send anyone anywhere
+export const nowhere = () => redirect('/x', 200)
+const old = route.get('/old', { returns: User }, () => redirect('/new', 301))
+const untyped = route.get('/untyped', { returns: User }, () => JSON.parse('{}'))
+const inbox = route.get('/inbox', (c) => (c.header('x') ? { unread: 1 } : redirect('/login')))
+const member = middleware((c) => (c.header('x') ? { member: 1 } : redirect('/login')))
+route.with(member).get('/member', (c) => same<Equal<typeof c.member, number>>())
+export async function moved() {
+  const api = createClient(createApp({ routes: [old, inbox, untyped] }))
+  const c = await api['GET /untyped']()
+  if (!c.error) same<Equal<Extract<typeof c.data, undefined>, never>>()
+  const a = await api['GET /old']()
+  if (!a.error) same<Equal<typeof a.data, undefined>>()
+  const b = await api['GET /inbox']()
+  if (!b.error) same<Equal<typeof b.data, { unread: number } | undefined>>()
+}
+
+const byToken = bearer(async (token, c) => {
+  same<Equal<typeof token, string>>()
+  // @ts-expect-error not on the context of a middleware
+  c.nope
+  return token === c.path ? { account: { id: 1 } } : undefined
+})
+const found = bearer(async (token) => ({ row: token ? { id: 1 } : undefined }))
+route.with(found).get('/found', (c) => same<Equal<typeof c.row, { id: number }>>())
+const yesOrNo = bearer((token) => token === 'a')
+const account = route.with(byToken).get('/account', (c) => {
+  same<Equal<typeof c.account, { id: number }>>()
+  return c.account
+})
+const checked = route.with(yesOrNo).get('/checked', () => 1)
+const short = bearer((token) => ({ user: token === 'a' && { id: 1 } }))
+route.with(short).get('/short', (c) => same<Equal<typeof c.user, { id: number }>>())
+// @ts-expect-error text has no name to add it under
+bearer((token) => (token === 'a' ? 'mali' : undefined))
+export async function tokens() {
+  const api = createClient(createApp({ routes: [account, checked] }))
+  const a = await api['GET /account']()
+  if (a.error?.code === 'unauthorized') return
+  if (!a.error) same<Equal<typeof a.data, { id: number }>>()
+  // @ts-expect-error not an error of this route
+  if ((await api['GET /checked']()).error?.code === 'forbidden') return
+}
+
+const guarded = group('/g/:org', [admin, sometimes], (r) => [
+  r.get('/me', (c) => {
+    same<Equal<typeof c.user.role, 'admin' | 'member'>>()
+    same<Equal<typeof c.trace, string | undefined>>()
+    // @ts-expect-error no middleware adds this
+    c.nope
+    return c.user.id
+  }),
+  r.with(member).get('/both', (c) => ({ id: c.user.id, member: c.member })),
+  group('/in', [r.post('/body', { body: { n: t.int() } }, (c) => c.body.n + c.user.id)]),
+])
+// @ts-expect-error a group with middleware needs a function that makes its routes
+export const noBuilder = () => group('/g', [admin], [route.get('/x', () => 1)])
+export async function groups() {
+  const api = createClient(createApp({ routes: [guarded] }))
+  const a = await api['GET /g/:org/me']({ params: { org: 'x' } })
+  if (!a.error) same<Equal<typeof a.data, number>>()
+  else if (a.error.code === 'forbidden' || a.error.code === 'unauthorized') return
+  const b = await api['GET /g/:org/both']({ params: { org: 'x' } })
+  if (!b.error) same<Equal<typeof b.data, { id: number; member: number }>>()
+  await api['POST /g/:org/in/body']({ params: { org: 'x' }, body: { n: 1 } })
+  // @ts-expect-error wrong type
+  await api['POST /g/:org/in/body']({ params: { org: 'x' }, body: { n: 'x' } })
 }
 
 const item = route.get('/items/:id', { params: { id: t.int() } }, (c) => c.params.id)

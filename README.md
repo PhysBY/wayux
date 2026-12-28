@@ -64,7 +64,28 @@ Try it with `npm i wayux@next`. The newest parts may still wait for the next bet
 ```ts
 // The reply is a 201, and the OpenAPI document says so.
 route.post('/users', { status: 201, body: NewUser, returns: User }, (c) => create(c.body))
+
+// A relative path works on every runtime. The default status is 302.
+route.get('/old', () => redirect('/new', 301))
+
+// Cookies are checked like the query. New ones are HttpOnly, Secure and SameSite=Lax.
+route.get('/me', { cookies: { session: t.optional(t.string()) } }, (c) => {
+  if (!c.cookies.session) c.cookie('session', newId(), { maxAge: 3600 })
+  return { known: c.cookies.session !== undefined }
+})
+
+// The first bytes decide the type. The client sends { file: Blob } as a form by itself.
+const avatar = { file: t.file({ max: 1_000_000, types: ['png', 'jpeg'] }) }
+route.post('/avatar', { bodyLimit: 1_100_000, body: avatar }, (c) => save(c.body.file))
+
+// No token, a wrong one or no user is a 401. The type of c.user comes from what you return.
+const auth = bearer(async (token) => ({ user: await findUser(token) }))
+
+// Every route here runs auth. One made without `r` stops the app from starting.
+group('/api', [auth], (r) => [r.get('/me', (c) => c.user), r.get('/orders', listOrders)])
 ```
+
+A file is in memory as a whole. Send large ones straight to storage with a signed URL.
 
 ## What is different
 
@@ -160,7 +181,7 @@ This last table is older. It is from 20 December 2026, with TypeScript 5.9 on a 
 - **Encore** if you want your cloud infrastructure created from code.
 - **Hono or Elysia** if you need WebSockets, which Wayu does not have yet.
 
-Also missing: helpers for cookies, redirects and file uploads, rate limiting, sessions, an outbox, and brokers for Kafka, NATS and RabbitMQ. [Help is welcome](CONTRIBUTING.md).
+Also missing: rate limiting, sessions, an outbox, and brokers for Kafka, NATS and RabbitMQ. [Help is welcome](CONTRIBUTING.md).
 
 ## What comes next
 

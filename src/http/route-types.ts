@@ -10,6 +10,7 @@ import type {
   FailFn,
   MergeAdds,
 } from './middleware.ts'
+import type { Redirect } from './redirect.ts'
 
 type SuccessStatus = 200 | 201 | 202 | 203 | 206 | 207 | 208 | 226 | EmptyStatus
 type EmptyStatus = 204 | 205
@@ -21,7 +22,11 @@ export interface RouteOptions {
   readonly status?: SuccessStatus
   readonly params?: Shape
   readonly query?: Shape
+  /** Cookies this route reads, checked like the query. */
+  readonly cookies?: Shape
   readonly body?: SchemaLike
+  /** Largest accepted body in bytes, in place of the limit of the app. */
+  readonly bodyLimit?: number
   /** Checks the reply and drops undeclared fields, so nothing private leaks. */
   readonly returns?: SchemaLike
   /** Errors this route can give: `{ not_found: 404 }`. */
@@ -76,6 +81,7 @@ type ParamsIn<P extends string, S> = {
 export type RouteContext<P extends string, O, U extends readonly AnyMiddleware[]> = BaseContext & {
   params: ParamsOut<P, Option<O, 'params'>>
   query: O extends { query: infer Q } ? Out<Q> : undefined
+  cookies: O extends { cookies: infer C } ? Out<C> : undefined
   body: O extends { body: infer B } ? Out<B> : undefined
 } & MergeAdds<U> &
   FailFn<CodesIn<Option<O, 'errors'>> | CodeOf<U[number]>>
@@ -103,7 +109,12 @@ export type Json<T> = unknown extends T
           : never
 
 /** What the client gets back. */
-type OutputOf<O, R> = O extends { status: EmptyStatus }
+type OutputOf<O, R> = 0 extends 1 & R // any, which would also match a redirect
+  ? SentOf<O, R>
+  : R extends Redirect
+    ? undefined
+    : SentOf<O, R>
+type SentOf<O, R> = O extends { status: EmptyStatus }
   ? R extends Response
     ? unknown
     : undefined
