@@ -2,10 +2,16 @@ import { sleep } from '../../base/promise.ts'
 
 export interface Commits {
   add(partition: number, offset: bigint): void
-  /** What Kafka may not know yet. */
-  waiting(partition: number): bigint | undefined
-  /** For a partition that another process has now. */
-  forget(partition: number): void
+  /** Keeps what is added until `resume`. Waits for the request under way. */
+  pause(): Promise<void>
+  resume(): void
+  /**
+   * Stores what is left of a partition, also during a pause.
+   * Tries only once, because another process waits for it.
+   */
+  finish(partition: number): Promise<void>
+  /** Hands back what is left of a partition, and does not store it. */
+  take(partition: number): bigint | undefined
   /** Stores what is left, and gives up when Kafka does not answer. */
   stop(): Promise<void>
 }
@@ -18,10 +24,19 @@ export function createCommits(
 ): Commits {
   const latest = new Map<number, bigint>()
   let storing: Promise<void> | null = null
+  let request: Promise<void> | null = null
   let isOpen = true
+  let isPaused = false
+  let goOn = () => {}
 
   const storeAll = async () => {
     while (latest.size) {
+      if (isPaused) {
+        await new Promise<void>((resolve) => {
+          goOn = resolve
+        })
+        continue
+      }
       try {
         await storeOnce([...latest])
       } catch {
@@ -33,10 +48,17 @@ export function createCommits(
   }
 
   const storeOnce = async (batch: [number, bigint][]) => {
-    await store(batch)
+    request = store(batch)
+    await request
     for (const [partition, offset] of batch) {
       if (latest.get(partition) === offset) latest.delete(partition)
     }
+  }
+
+  const take = (partition: number) => {
+    const offset = latest.get(partition)
+    latest.delete(partition)
+    return offset
   }
 
   return {
@@ -44,8 +66,19 @@ export function createCommits(
       latest.set(partition, offset)
       storing ??= storeAll()
     },
-    waiting: (partition) => latest.get(partition),
-    forget: (partition) => void latest.delete(partition),
+    async pause() {
+      isPaused = true
+      await request?.catch(() => {})
+    },
+    resume() {
+      isPaused = false
+      goOn()
+    },
+    async finish(partition) {
+      const offset = take(partition)
+      if (offset !== undefined) await store([[partition, offset]]).catch(() => {})
+    },
+    take,
     async stop() {
       isOpen = false
       await storing
