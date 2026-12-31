@@ -473,3 +473,11 @@ test('a long value that is not a URL or an IP address is refused fast', () => {
     }
   }
 })
+
+test('the length of a URL does not change the answer', () => {
+  const validate = t.string({ format: 'uri' })['~standard'].validate
+  // Patterns that keep a step for each character run out of room at about 8 million.
+  const url = `https://example.com/${'a'.repeat(12_000_000)}`
+  assert.ok(!('issues' in (validate(url) as object)))
+  assert.ok('issues' in (validate(`${url} `) as object))
+})

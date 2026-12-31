@@ -5,16 +5,18 @@ const FORMATS = {
   'date-time':
     /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:(?:[0-5]\d|60)(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/,
   date: /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/,
-  uri: /^[a-z][a-z\d+.-]*:(?:[\w.~:/?#[\]@!$&'()*+,;=-]|%[\da-f]{2})+$/i,
+  // One class for all characters, so a long value needs no stack. BAD_PERCENT checks each %.
+  uri: /^[a-z][a-z\d+.-]*:[\w.~:/?#[\]@!$&'()*+,;=%-]+$/i,
   ipv4: /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/,
   // Only the characters and the length. isIpv6 checks the groups.
   ipv6: /^[\da-f:.]{2,45}$/i,
 } as const
+const BAD_PERCENT = /%(?![\da-f]{2})/i
 export type Format = keyof typeof FORMATS
 
 export function matchesFormat(format: Format, value: string): boolean {
   if (!FORMATS[format].test(value)) return false
-  if (format === 'uri') return URL.canParse(value)
+  if (format === 'uri') return !BAD_PERCENT.test(value) && URL.canParse(value)
   if (format === 'ipv6') return isIpv6(value)
   if (format !== 'date' && format !== 'date-time') return true
   const day = Number(value.slice(8, 10))
